@@ -1,18 +1,20 @@
 import json
 import os
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
-GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 
 RSS_FEEDS = [
     ("The Hacker News", "https://feeds.feedburner.com/TheHackersNews"),
     ("BleepingComputer", "https://www.bleepingcomputer.com/feed/"),
     ("SecurityWeek", "https://feeds.feedburner.com/securityweek"),
-    ("CERT.at (Austria)", "https://www.cert.at/en/warnings/feed.rss"),
-    ("ENISA / EU Cyber", "https://www.enisa.europa.eu/news/enisa-news/RSS"),
+    ("Heise Security (DACH)", "https://www.heise.de/security/rss/news-atom.xml"),
+    ("Golem Security (DACH)", "https://rss.golem.de/rss.php?feed=RSS2.0&tp=sec"),
     ("CISA Advisories", "https://www.cisa.gov/cybersecurity-advisories/all.xml"),
+    ("CyberScoop", "https://cyberscoop.com/feed/"),
 ]
 
 def fetch_url(url, timeout=15):
@@ -32,21 +34,61 @@ def get_rss_items(per_feed=8):
         try:
             xml_text = fetch_url(url)
             root = ET.fromstring(xml_text)
-            for item in root.findall(".//item")[:per_feed]:
-                title = (item.findtext("title") or "").strip()
+            entries = root.findall(".//item") or root.findall(".//{http://www.w3.org/2005/Atom}entry")
+            for item in entries[:per_feed]:
+                title = (
+                    item.findtext("title")
+                    or item.findtext("{http://www.w3.org/2005/Atom}title")
+                    or ""
+                ).strip()
                 link = (item.findtext("link") or "").strip()
-                pub = (item.findtext("pubDate") or "").strip()
-                desc = (item.findtext("description") or "").strip()[:450]
+                if not link:
+                    atom_link = item.find("{http://www.w3.org/2005/Atom}link")
+                    if atom_link is not None:
+                        link = atom_link.attrib.get("href", "").strip()
+                pub = (
+                    item.findtext("pubDate")
+                    or item.findtext("{http://www.w3.org/2005/Atom}updated")
+                    or ""
+                ).strip()
+                desc = (
+                    item.findtext("description")
+                    or item.findtext("{http://www.w3.org/2005/Atom}summary")
+                    or ""
+                ).strip()[:450]
                 if title:
                     items.append({"source": source, "title": title, "url": link, "date": pub, "snippet": desc})
         except Exception as e:
             print(f"Skipping {source}: {e}")
     return items
 
+def get_available_models():
+    if not GEMINI_API_KEY:
+        raise RuntimeError("GEMINI_API_KEY secret is missing or empty!")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
+    req = urllib.request.Request(url, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        models = []
+        for m in data.get("models", []):
+            if "generateContent" in m.get("supportedGenerationMethods", []):
+                name = m.get("name", "").replace("models/", "")
+                if "flash" in name or "pro" in name:
+                    models.append(name)
+        preferred = [
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-3-flash-preview",
+            "gemini-2.5-pro",
+            "gemini-2.0-flash",
+        ]
+        ordered = [p for p in preferred if p in models] + [m for m in models if m not in preferred]
+        return ordered or ["gemini-2.5-flash"]
+
 def call_gemini(kev_items, news_items):
     prompt = f"""
 You are a senior Threat Intelligence & Cloud Security analyst building a daily executive threat board.
-Analyze the latest CISA KEV entries and security news items below and output ONLY valid JSON matching this exact schema:
+Analyze the latest CISA KEV entries and security news items below and output ONLY valid JSON matching this exact schema (translate any German DACH headlines/summaries into clear English):
 
 {{
   "vulnerabilities": [
@@ -96,21 +138,31 @@ CISA KEV DATA:
 RECENT SECURITY NEWS:
 {json.dumps(news_items)}
 """
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}
-    }
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST"
-    )
-    with urllib.request.urlopen(req, timeout=90) as resp:
-        result = json.loads(resp.read().decode("utf-8"))
-        text = result["candidates"][0]["content"]["parts"][0]["text"]
-        return json.loads(text)
+    candidates = get_available_models()
+    last_err = None
+    for model in candidates[:5]:
+        print(f"Trying Gemini model: {model}")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST"
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                result = json.loads(resp.read().decode("utf-8"))
+                text = result["candidates"][0]["content"]["parts"][0]["text"]
+                return json.loads(text)
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="replace")
+            print(f"Model {model} failed ({e.code}): {body[:300]}")
+            last_err = e
+    raise RuntimeError(f"All Gemini models failed. Last error: {last_err}")
 
 def main():
     kev = get_cisa_kev(15)
