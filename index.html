@@ -15,7 +15,6 @@
       --p2: #b45309;
       --p3: #94a3b8;
       --p4: #cbd5e1;
-      --pill-bg: #f1f5f9;
       --accent: #0f172a;
     }
     * { box-sizing: border-box; }
@@ -36,7 +35,6 @@
     h2 { font-size: 15px; margin: 28px 0 4px; font-weight: 700; }
     .sub { color: var(--muted); font-size: 12px; margin: 0 0 14px; }
 
-    /* Bar chart */
     .chart-box {
       background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
       padding: 16px 20px; margin-bottom: 20px;
@@ -61,7 +59,6 @@
     .seg.p4 { background: var(--p4); color: #334155; }
     .bar-total { font-size: 11px; color: var(--muted); }
 
-    /* Filter tabs */
     .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 16px; }
     .tab {
       border: 1px solid var(--border); background: var(--surface); color: var(--text);
@@ -69,7 +66,6 @@
     }
     .tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
 
-    /* Table */
     .table-wrap {
       background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
       overflow-x: auto; margin-bottom: 28px;
@@ -98,7 +94,6 @@
     .yes-red { color: #dc2626; font-weight: 600; }
     a.src-link { color: #334155; text-decoration: underline; font-size: 12px; }
 
-    /* Cards Grid */
     .section-kicker {
       font-size: 11px; font-weight: 700; letter-spacing: 0.05em; color: var(--muted);
       text-transform: uppercase; margin: 20px 0 10px;
@@ -237,3 +232,83 @@
       return `
         <div class="bar-row" onclick="activePlatform='${c.name}'; renderAll();">
           <div class="bar-label">${c.name}</div>
+          <div class="bar-track">${seg(c.P1,"p1")}${seg(c.P2,"p2")}${seg(c.P3,"p3")}${seg(c.P4,"p4")}</div>
+          <div class="bar-total">${c.total}</div>
+        </div>`;
+    }).join("");
+  }
+
+  function renderTabs() {
+    document.getElementById("vulnTabs").innerHTML = PLATFORMS.map(p =>
+      `<button class="tab ${activePlatform === p ? "active" : ""}" onclick="activePlatform='${p}'; renderAll();">${p}</button>`
+    ).join("");
+
+    document.getElementById("storyTabs").innerHTML = CATEGORIES.map(c =>
+      `<button class="tab ${activeCategory === c ? "active" : ""}" onclick="activeCategory='${c}'; renderAll();">${c}</button>`
+    ).join("");
+  }
+
+  function renderVulns() {
+    const pOrder = { P1: 1, P2: 2, P3: 3, P4: 4 };
+    const rows = BOARD.vulnerabilities
+      .filter(v => activePlatform === "All" || v.platform === activePlatform)
+      .sort((a, b) => (pOrder[a.priority] - pOrder[b.priority]) || ((b.cvss || 0) - (a.cvss || 0)));
+
+    document.getElementById("vulnBody").innerHTML = rows.map(v => `
+      <tr>
+        <td><span class="p-badge p-${v.priority}">${v.priority}</span></td>
+        <td>
+          <span class="vuln-title">${v.title}${v.zero_day ? '<span class="zero-day">0-DAY</span>' : ''}</span>
+          <span class="vuln-meta">${v.cve || "No CVE"} • ${v.vendor || ""}</span>
+        </td>
+        <td>${v.product || "-"}</td>
+        <td><strong>${v.cvss ?? "-"}</strong></td>
+        <td class="${v.exploited === 'Yes' ? 'yes-red' : ''}">${v.exploited || "No"}</td>
+        <td class="${v.kev === 'Yes' ? 'yes-red' : ''}">${v.kev || "No"}</td>
+        <td>${v.kev_due || "-"}</td>
+        <td>${v.patch || "Unknown"}</td>
+        <td>${v.what_to_do || "-"}</td>
+        <td><a class="src-link" href="${v.url}" target="_blank" rel="noopener">${v.source}</a></td>
+      </tr>
+    `).join("");
+  }
+
+  function cardHTML(s) {
+    return `
+      <article class="card">
+        <div>
+          <div class="card-top">
+            <span class="sev sev-${s.severity}">${s.severity}</span>
+            <span class="cat-tag">${s.category}</span>
+            <span class="card-date">${s.date}</span>
+          </div>
+          <h3>${s.title}</h3>
+          <p>${s.summary}</p>
+          <div class="callout"><strong>Why it matters:</strong> ${s.why_it_matters}</div>
+          <div class="callout"><strong>What to do:</strong> ${s.what_to_do}</div>
+        </div>
+        <div class="card-foot">Source: <a class="src-link" href="${s.url}" target="_blank" rel="noopener">${s.source}</a></div>
+      </article>`;
+  }
+
+  function renderStories() {
+    const filtered = BOARD.stories.filter(s => activeCategory === "All" || s.category === activeCategory);
+    document.getElementById("gridCritical").innerHTML = filtered
+      .filter(s => s.section === "critical").map(cardHTML).join("");
+    document.getElementById("gridEurope").innerHTML = filtered
+      .filter(s => s.section === "europe").map(cardHTML).join("");
+    document.getElementById("gridHealthcare").innerHTML = filtered
+      .filter(s => s.section === "healthcare").map(cardHTML).join("");
+  }
+
+  function renderAll() {
+    renderChart();
+    renderTabs();
+    renderVulns();
+    renderStories();
+  }
+
+  init();
+</script>
+</body>
+</html>
