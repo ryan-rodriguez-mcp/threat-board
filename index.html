@@ -107,9 +107,7 @@
       padding: 14px; display: flex; flex-direction: column; justify-content: space-between;
     }
     .card-top { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; font-size: 10px; }
-    .sev {
-      padding: 2px 6px; border-radius: 3px; font-weight: 700; text-transform: uppercase;
-    }
+    .sev { padding: 2px 6px; border-radius: 3px; font-weight: 700; text-transform: uppercase; }
     .sev-CRITICAL { background: #fee2e2; color: #b91c1c; }
     .sev-HIGH { background: #fef3c7; color: #b45309; }
     .sev-NOTABLE { background: #f1f5f9; color: #475569; }
@@ -123,6 +121,7 @@
       border-top: 1px solid #f1f5f9; padding-top: 8px; margin-top: 8px;
       font-size: 11px; color: var(--muted);
     }
+    .hidden { display: none !important; }
   </style>
 </head>
 <body>
@@ -174,16 +173,22 @@
   <p class="sub">Actionable summaries written for this board, each with why it matters and what to do.</p>
   <div class="tabs" id="storyTabs"></div>
 
-  <div class="section-kicker">Critical Developments</div>
-  <div class="cards-grid" id="gridCritical"></div>
+  <div id="secCritical">
+    <div class="section-kicker">Critical Developments</div>
+    <div class="cards-grid" id="gridCritical"></div>
+  </div>
 
-  <h2>Europe & Austria</h2>
-  <p class="sub">Incidents, threats, and regulation closest to home, newest first.</p>
-  <div class="cards-grid" id="gridEurope"></div>
+  <div id="secEurope">
+    <h2>Europe & Austria</h2>
+    <p class="sub">Incidents, threats, and regulation closest to home, newest first.</p>
+    <div class="cards-grid" id="gridEurope"></div>
+  </div>
 
-  <h2>Healthcare & medtech</h2>
-  <p class="sub">Attacks on hospitals, health companies, medical-device vulnerabilities, and medtech.</p>
-  <div class="cards-grid" id="gridHealthcare"></div>
+  <div id="secHealthcare">
+    <h2>Healthcare & medtech</h2>
+    <p class="sub">Attacks on hospitals, health companies, medical-device vulnerabilities, and medtech.</p>
+    <div class="cards-grid" id="gridHealthcare"></div>
+  </div>
 </div>
 
 <script>
@@ -198,7 +203,7 @@
     try {
       const res = await fetch("data.json?t=" + Date.now());
       BOARD = await res.json();
-      document.getElementById("lastUpdated").textContent = `Last automated refresh: ${BOARD.updated_at} • CISA KEV + Global & DACH Security Feeds`;
+      document.getElementById("lastUpdated").textContent = `Last automated refresh: ${BOARD.updated_at} • CISA KEV + Global, DACH & Healthcare Feeds`;
       renderAll();
     } catch (e) {
       document.getElementById("lastUpdated").textContent = "Waiting for initial data.json run in GitHub Actions...";
@@ -292,13 +297,24 @@
   }
 
   function renderStories() {
-    const filtered = BOARD.stories.filter(s => activeCategory === "All" || s.category === activeCategory);
-    document.getElementById("gridCritical").innerHTML = filtered
-      .filter(s => s.section === "critical").map(cardHTML).join("");
-    document.getElementById("gridEurope").innerHTML = filtered
-      .filter(s => s.section === "europe").map(cardHTML).join("");
-    document.getElementById("gridHealthcare").innerHTML = filtered
-      .filter(s => s.section === "healthcare").map(cardHTML).join("");
+    const matchesCat = (s) => {
+      if (activeCategory === "All") return true;
+      if (activeCategory === "Europe & Austria") return s.section === "europe" || s.category === "Europe & Austria";
+      if (activeCategory === "Healthcare & medtech") return s.section === "healthcare" || s.category === "Healthcare & medtech";
+      return s.category === activeCategory;
+    };
+
+    const critItems = BOARD.stories.filter(s => s.section === "critical" && matchesCat(s));
+    const euItems = BOARD.stories.filter(s => s.section === "europe" && matchesCat(s));
+    const hcItems = BOARD.stories.filter(s => s.section === "healthcare" && matchesCat(s));
+
+    document.getElementById("secCritical").classList.toggle("hidden", critItems.length === 0);
+    document.getElementById("secEurope").classList.toggle("hidden", euItems.length === 0);
+    document.getElementById("secHealthcare").classList.toggle("hidden", hcItems.length === 0);
+
+    document.getElementById("gridCritical").innerHTML = critItems.map(cardHTML).join("");
+    document.getElementById("gridEurope").innerHTML = euItems.map(cardHTML).join("");
+    document.getElementById("gridHealthcare").innerHTML = hcItems.map(cardHTML).join("");
   }
 
   function renderAll() {
