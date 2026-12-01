@@ -1,24 +1,27 @@
 import json
 import os
-import urllib.error
 import urllib.request
+import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
 
 RSS_FEEDS = [
-    ("The Hacker News", "https://feeds.feedburner.com/TheHackersNews"),
-    ("BleepingComputer", "https://www.bleepingcomputer.com/feed/"),
-    ("SecurityWeek", "https://feeds.feedburner.com/securityweek"),
-    ("Heise Security (DACH)", "https://www.heise.de/security/rss/news-atom.xml"),
-    ("Golem Security (DACH)", "https://rss.golem.de/rss.php?feed=RSS2.0&tp=sec"),
-    ("CISA Advisories", "https://www.cisa.gov/cybersecurity-advisories/all.xml"),
-    ("CyberScoop", "https://cyberscoop.com/feed/"),
+    ("The Hacker News", "https://feeds.feedburner.com/TheHackersNews", "global"),
+    ("BleepingComputer", "https://www.bleepingcomputer.com/feed/", "global"),
+    ("SecurityWeek", "https://feeds.feedburner.com/securityweek", "global"),
+    ("CISA Advisories", "https://www.cisa.gov/cybersecurity-advisories/all.xml", "global"),
+    ("CyberScoop", "https://cyberscoop.com/feed/", "global"),
+    ("Heise Security (DACH)", "https://www.heise.de/security/rss/news-atom.xml", "europe"),
+    ("Golem Security (DACH)", "https://rss.golem.de/rss.php?feed=ATOM1.0&ms=security", "europe"),
+    ("EU & Austria Cyber (Google News)", "https://news.google.com/rss/search?q=(Austria+OR+Oesterreich+OR+EU+OR+NIS2+OR+ENISA+OR+CERT.at)+(cyberattack+OR+ransomware+OR+breach+OR+vulnerability)&hl=en-US&gl=AT&ceid=AT:en", "europe"),
+    ("Healthcare Cyber (Google News)", "https://news.google.com/rss/search?q=(hospital+OR+healthcare+OR+medtech+OR+%22medical+device%22)+(ransomware+OR+%22data+breach%22+OR+cyberattack+OR+vulnerability)&hl=en-US&gl=US&ceid=US:en", "healthcare"),
+    ("Health Sector Security (HIPAA Journal)", "https://www.hipaajournal.com/feed/", "healthcare"),
 ]
 
 def fetch_url(url, timeout=15):
-    req = urllib.request.Request(url, headers={"User-Agent": "ThreatBoardBot/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 ThreatBoardBot/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8", errors="replace")
 
@@ -28,67 +31,59 @@ def get_cisa_kev(limit=15):
     vulns = sorted(data.get("vulnerabilities", []), key=lambda x: x.get("dateAdded", ""), reverse=True)
     return vulns[:limit]
 
+def parse_feed(xml_text, source, tag, limit):
+    root = ET.fromstring(xml_text)
+    items = []
+    # Standard RSS <item>
+    for item in root.findall(".//item")[:limit]:
+        title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        pub = (item.findtext("pubDate") or "").strip()
+        desc = (item.findtext("description") or "").strip()[:350]
+        if title:
+            items.append({"source": source, "feed_group": tag, "title": title, "url": link, "date": pub, "snippet": desc})
+    # Atom <entry>
+    if not items:
+        ns = {"atom": "http://www.w3.org/2005/Atom"}
+        for entry in root.findall(".//atom:entry", ns)[:limit]:
+            title = (entry.findtext("atom:title", default="", namespaces=ns) or "").strip()
+            link_el = entry.find("atom:link", ns)
+            link = (link_el.attrib.get("href", "") if link_el is not None else "").strip()
+            pub = (entry.findtext("atom:updated", default="", namespaces=ns) or "").strip()
+            desc = (entry.findtext("atom:summary", default="", namespaces=ns) or "").strip()[:350]
+            if title:
+                items.append({"source": source, "feed_group": tag, "title": title, "url": link, "date": pub, "snippet": desc})
+    return items
+
 def get_rss_items(per_feed=8):
     items = []
-    for source, url in RSS_FEEDS:
+    for source, url, tag in RSS_FEEDS:
         try:
             xml_text = fetch_url(url)
-            root = ET.fromstring(xml_text)
-            entries = root.findall(".//item") or root.findall(".//{http://www.w3.org/2005/Atom}entry")
-            for item in entries[:per_feed]:
-                title = (
-                    item.findtext("title")
-                    or item.findtext("{http://www.w3.org/2005/Atom}title")
-                    or ""
-                ).strip()
-                link = (item.findtext("link") or "").strip()
-                if not link:
-                    atom_link = item.find("{http://www.w3.org/2005/Atom}link")
-                    if atom_link is not None:
-                        link = atom_link.attrib.get("href", "").strip()
-                pub = (
-                    item.findtext("pubDate")
-                    or item.findtext("{http://www.w3.org/2005/Atom}updated")
-                    or ""
-                ).strip()
-                desc = (
-                    item.findtext("description")
-                    or item.findtext("{http://www.w3.org/2005/Atom}summary")
-                    or ""
-                ).strip()[:450]
-                if title:
-                    items.append({"source": source, "title": title, "url": link, "date": pub, "snippet": desc})
+            items.extend(parse_feed(xml_text, source, tag, per_feed))
         except Exception as e:
             print(f"Skipping {source}: {e}")
     return items
 
-def get_available_models():
-    if not GEMINI_API_KEY:
-        raise RuntimeError("GEMINI_API_KEY secret is missing or empty!")
+def discover_gemini_models():
     url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
-    req = urllib.request.Request(url, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    req = urllib.request.Request(url, headers={"User-Agent": "ThreatBoardBot/1.0"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
         data = json.loads(resp.read().decode("utf-8"))
-        models = []
-        for m in data.get("models", []):
-            if "generateContent" in m.get("supportedGenerationMethods", []):
-                name = m.get("name", "").replace("models/", "")
-                if "flash" in name or "pro" in name:
-                    models.append(name)
-        preferred = [
-            "gemini-2.5-flash",
-            "gemini-2.5-flash-lite",
-            "gemini-3-flash-preview",
-            "gemini-2.5-pro",
-            "gemini-2.0-flash",
-        ]
-        ordered = [p for p in preferred if p in models] + [m for m in models if m not in preferred]
-        return ordered or ["gemini-2.5-flash"]
+    available = []
+    for m in data.get("models", []):
+        name = m.get("name", "").replace("models/", "")
+        methods = m.get("supportedGenerationMethods", [])
+        if "generateContent" in methods and "gemini" in name:
+            available.append(name)
+    preferred = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest", "gemini-2.5-pro"]
+    ordered = [m for m in preferred if m in available] + [m for m in available if m not in preferred]
+    return ordered or ["gemini-2.5-flash"]
 
 def call_gemini(kev_items, news_items):
     prompt = f"""
-You are a senior Threat Intelligence & Cloud Security analyst building a daily executive threat board.
-Analyze the latest CISA KEV entries and security news items below and output ONLY valid JSON matching this exact schema (translate any German DACH headlines/summaries into clear English):
+You are a senior Threat Intelligence & Cloud Security analyst building a daily executive threat board for a security team based in Austria / EU.
+Analyze the CISA KEV entries and security news items below and output ONLY valid JSON matching this exact schema:
 
 {{
   "vulnerabilities": [
@@ -116,7 +111,7 @@ Analyze the latest CISA KEV entries and security news items below and output ONL
       "severity": "CRITICAL|HIGH|NOTABLE",
       "category": "Cloud & identity|Vulnerabilities|Windows|Linux|Healthcare & medtech|Breaches & ransomware|Threat actors & malware|Europe & Austria",
       "date": "DD Mon YYYY",
-      "title": "Concise headline",
+      "title": "Concise English headline (translate German DACH headlines into clear English)",
       "summary": "2-3 sentence factual briefing",
       "why_it_matters": "1-2 sentences on operational or cloud security impact",
       "what_to_do": "1-2 sentences of concrete defensive or hunting steps",
@@ -126,11 +121,13 @@ Analyze the latest CISA KEV entries and security news items below and output ONL
   ]
 }}
 
-Rules:
-- Include 12 to 18 prioritized vulnerabilities (include all relevant CISA KEV entries plus major cloud/enterprise CVEs from the news).
-- Assign P1 to actively exploited internet-facing, cloud/identity, RMM, or CVSS >= 9.0 KEV items.
-- Include 15 to 22 stories distributed across "critical" (top global & cloud/identity threats), "europe" (DACH, Austria, EU incidents & NIS2/GDPR actions), and "healthcare" (hospitals, pharma, medtech).
-- Keep all URLs accurate from the provided inputs.
+STRICT QUOTA & SECTION RULES:
+1. "vulnerabilities": Include 14 to 18 prioritized vulnerabilities (all recent CISA KEV entries plus major enterprise/cloud CVEs).
+2. "stories": Include 22 to 26 total stories balanced across ALL THREE sections:
+   - At least 8 stories with `"section": "critical"` (major global breaches, cloud/identity attacks, zero-days).
+   - At least 7 stories with `"section": "europe"` (sourced from DACH/Heise/Golem/EU/Austria feeds; translate German summaries into clean English and focus on Austria, Germany, EU, NIS2, ENISA, or European orgs).
+   - At least 7 stories with `"section": "healthcare"` (sourced from healthcare/medtech/HIPAA feeds; focus on hospitals, health networks, pharma, and medical devices).
+3. Keep all URLs exact from the provided inputs.
 
 CISA KEV DATA:
 {json.dumps(kev_items)}
@@ -138,29 +135,28 @@ CISA KEV DATA:
 RECENT SECURITY NEWS:
 {json.dumps(news_items)}
 """
-    candidates = get_available_models()
+    models = discover_gemini_models()
     last_err = None
-    for model in candidates[:5]:
-        print(f"Trying Gemini model: {model}")
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
-        payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}
-        }
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST"
-        )
+    for model_name in models[:4]:
         try:
-            with urllib.request.urlopen(req, timeout=90) as resp:
+            print(f"Trying Gemini model: {model_name}")
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+            payload = {
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}
+            }
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST"
+            )
+            with urllib.request.urlopen(req, timeout=120) as resp:
                 result = json.loads(resp.read().decode("utf-8"))
                 text = result["candidates"][0]["content"]["parts"][0]["text"]
                 return json.loads(text)
-        except urllib.error.HTTPError as e:
-            body = e.read().decode("utf-8", errors="replace")
-            print(f"Model {model} failed ({e.code}): {body[:300]}")
+        except Exception as e:
+            print(f"Model {model_name} failed: {e}")
             last_err = e
     raise RuntimeError(f"All Gemini models failed. Last error: {last_err}")
 
