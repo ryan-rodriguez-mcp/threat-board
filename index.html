@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cyber Threat & Vulnerability Intelligence Board</title>
+  <style>
+    :root {
+      --bg: #f8f9fa;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #1e293b;
+      --muted: #64748b;
+      --p1: #dc2626;
+      --p2: #b45309;
+      --p3: #94a3b8;
+      --p4: #cbd5e1;
+      --pill-bg: #f1f5f9;
+      --accent: #0f172a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      font-size: 13px;
+    }
+    .container { max-width: 1480px; margin: 0 auto; padding: 20px 24px 60px; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline;
+      border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 20px;
+    }
+    h1 { font-size: 20px; margin: 0; font-weight: 700; }
+    h2 { font-size: 15px; margin: 28px 0 4px; font-weight: 700; }
+    .sub { color: var(--muted); font-size: 12px; margin: 0 0 14px; }
+
+    /* Bar chart */
+    .chart-box {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      padding: 16px 20px; margin-bottom: 20px;
+    }
+    .legend { display: flex; gap: 16px; font-size: 11px; color: var(--muted); margin-bottom: 12px; flex-wrap: wrap; }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .dot { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+    .bar-row {
+      display: grid; grid-template-columns: 140px 1fr 36px; align-items: center; gap: 10px;
+      margin-bottom: 7px; cursor: pointer;
+    }
+    .bar-row:hover .bar-label { color: #000; font-weight: 600; }
+    .bar-label { text-align: right; font-size: 12px; color: var(--muted); }
+    .bar-track { display: flex; height: 16px; background: #f1f5f9; border-radius: 3px; overflow: hidden; }
+    .seg {
+      height: 100%; color: #fff; font-size: 10px; font-weight: 600;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .seg.p1 { background: var(--p1); }
+    .seg.p2 { background: var(--p2); }
+    .seg.p3 { background: var(--p3); }
+    .seg.p4 { background: var(--p4); color: #334155; }
+    .bar-total { font-size: 11px; color: var(--muted); }
+
+    /* Filter tabs */
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 16px; }
+    .tab {
+      border: 1px solid var(--border); background: var(--surface); color: var(--text);
+      padding: 5px 11px; border-radius: 16px; font-size: 12px; cursor: pointer;
+    }
+    .tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+    /* Table */
+    .table-wrap {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      overflow-x: auto; margin-bottom: 28px;
+    }
+    table { width: 100%; border-collapse: collapse; min-width: 980px; }
+    th {
+      text-align: left; font-size: 11px; font-weight: 600; color: var(--muted);
+      padding: 10px 12px; border-bottom: 1px solid var(--border); background: #fcfcfd;
+    }
+    td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    tr:last-child td { border-bottom: none; }
+    .p-badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 24px; height: 24px; border-radius: 50%; font-size: 11px; font-weight: 700;
+    }
+    .p-P1 { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; }
+    .p-P2 { background: #fef3c7; color: #b45309; border: 1px solid #fcd34d; }
+    .p-P3 { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+    .p-P4 { background: #f8fafc; color: #64748b; border: 1px solid #e2e8f0; }
+    .vuln-title { font-weight: 600; color: var(--text); display: block; margin-bottom: 2px; }
+    .vuln-meta { font-size: 11px; color: var(--muted); }
+    .zero-day {
+      background: #dc2626; color: #fff; font-size: 9px; font-weight: 700;
+      padding: 1px 5px; border-radius: 3px; margin-left: 4px; vertical-align: middle;
+    }
+    .yes-red { color: #dc2626; font-weight: 600; }
+    a.src-link { color: #334155; text-decoration: underline; font-size: 12px; }
+
+    /* Cards Grid */
+    .section-kicker {
+      font-size: 11px; font-weight: 700; letter-spacing: 0.05em; color: var(--muted);
+      text-transform: uppercase; margin: 20px 0 10px;
+    }
+    .cards-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      gap: 14px; margin-bottom: 24px;
+    }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+      padding: 14px; display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .card-top { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; font-size: 10px; }
+    .sev {
+      padding: 2px 6px; border-radius: 3px; font-weight: 700; text-transform: uppercase;
+    }
+    .sev-CRITICAL { background: #fee2e2; color: #b91c1c; }
+    .sev-HIGH { background: #fef3c7; color: #b45309; }
+    .sev-NOTABLE { background: #f1f5f9; color: #475569; }
+    .cat-tag { color: var(--muted); font-weight: 600; text-transform: uppercase; }
+    .card-date { color: var(--muted); margin-left: auto; }
+    .card h3 { font-size: 13.5px; margin: 0 0 8px; line-height: 1.35; }
+    .card p { margin: 0 0 8px; color: #334155; font-size: 12px; }
+    .card .callout { font-size: 12px; margin: 6px 0; color: #1e293b; }
+    .card .callout strong { color: #0f172a; }
+    .card-foot {
+      border-top: 1px solid #f1f5f9; padding-top: 8px; margin-top: 8px;
+      font-size: 11px; color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div>
+      <h1>Threat & Vulnerability Intelligence Board</h1>
+      <div class="sub" id="lastUpdated">Loading latest intelligence feed...</div>
+    </div>
+    <button class="tab" onclick="resetFilters()">Show all stories</button>
+  </header>
+
+  <h2>Open issues by platform</h2>
+  <p class="sub">Click a bar or platform pill below to filter tracked vulnerabilities.</p>
+  <div class="chart-box">
+    <div class="legend">
+      <span><i class="dot" style="background:var(--p1)"></i>Fix first (P1)</span>
+      <span><i class="dot" style="background:var(--p2)"></i>This patch cycle (P2)</span>
+      <span><i class="dot" style="background:var(--p3)"></i>Planned (P3)</span>
+      <span><i class="dot" style="background:var(--p4)"></i>Monitor (P4)</span>
+    </div>
+    <div id="platformChart"></div>
+  </div>
+
+  <h2>All tracked vulnerabilities</h2>
+  <p class="sub">Sorted by priority, then exploitation, then CVSS.</p>
+  <div class="tabs" id="vulnTabs"></div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Priority</th>
+          <th>Issue</th>
+          <th>Product</th>
+          <th>CVSS</th>
+          <th>Exploited</th>
+          <th>KEV</th>
+          <th>KEV due</th>
+          <th>Patch</th>
+          <th>What to do</th>
+          <th>Source</th>
+        </tr>
+      </thead>
+      <tbody id="vulnBody"></tbody>
+    </table>
+  </div>
+
+  <h2>Security bulletin</h2>
+  <p class="sub">Actionable summaries written for this board, each with why it matters and what to do.</p>
+  <div class="tabs" id="storyTabs"></div>
+
+  <div class="section-kicker">Critical Developments</div>
+  <div class="cards-grid" id="gridCritical"></div>
+
+  <h2>Europe & Austria</h2>
+  <p class="sub">Incidents, threats, and regulation closest to home, newest first.</p>
+  <div class="cards-grid" id="gridEurope"></div>
+
+  <h2>Healthcare & medtech</h2>
+  <p class="sub">Attacks on hospitals, health companies, medical-device vulnerabilities, and medtech.</p>
+  <div class="cards-grid" id="gridHealthcare"></div>
+</div>
+
+<script>
+  let BOARD = { updated_at: "", vulnerabilities: [], stories: [] };
+  let activePlatform = "All";
+  let activeCategory = "All";
+
+  const PLATFORMS = ["All", "Windows", "Microsoft 365", "Azure & Entra", "Linux", "Network & edge", "Virtualization", "Applications", "Endpoints & mobile"];
+  const CATEGORIES = ["All", "Cloud & identity", "Vulnerabilities", "Windows", "Linux", "Healthcare & medtech", "Breaches & ransomware", "Threat actors & malware", "Europe & Austria"];
+
+  async function init() {
+    try {
+      const res = await fetch("data.json?t=" + Date.now());
+      BOARD = await res.json();
+      document.getElementById("lastUpdated").textContent = `Last automated refresh: ${BOARD.updated_at} • CISA KEV + Global & DACH Security Feeds`;
+      renderAll();
+    } catch (e) {
+      document.getElementById("lastUpdated").textContent = "Waiting for initial data.json run in GitHub Actions...";
+    }
+  }
+
+  function resetFilters() {
+    activePlatform = "All";
+    activeCategory = "All";
+    renderAll();
+  }
+
+  function renderChart() {
+    const container = document.getElementById("platformChart");
+    const plats = PLATFORMS.filter(p => p !== "All");
+    const counts = plats.map(p => {
+      const items = BOARD.vulnerabilities.filter(v => v.platform === p);
+      return {
+        name: p,
+        P1: items.filter(i => i.priority === "P1").length,
+        P2: items.filter(i => i.priority === "P2").length,
+        P3: items.filter(i => i.priority === "P3").length,
+        P4: items.filter(i => i.priority === "P4").length,
+        total: items.length
+      };
+    }).sort((a, b) => b.total - a.total);
+
+    const maxTotal = Math.max(1, ...counts.map(c => c.total));
+    container.innerHTML = counts.map(c => {
+      const seg = (n, cls) => n ? `<div class="seg ${cls}" style="width:${(n / maxTotal) * 100}%">${n}</div>` : "";
+      return `
+        <div class="bar-row" onclick="activePlatform='${c.name}'; renderAll();">
+          <div class="bar-label">${c.name}</div>
