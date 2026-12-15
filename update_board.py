@@ -1,12 +1,41 @@
 import json
 import os
+import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
+NVD_API_KEY = os.environ.get("NVD_API_KEY", "")  # optional: raises the NVD rate limit
+
+KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+
+# ---- "Critical, not yet in KEV" tier ----------------------------------------
+WATCH_DAYS = 10        # look back this many days of newly published CVEs
+WATCH_MIN_CVSS = 9.0   # highest CVSS (v4.0 / v3.1 / v3.0, NVD or CNA/ADP score) must reach this
+WATCH_LIMIT = 12       # max rows in the table
+# Only CVEs whose description mentions one of these terms are shown.
+# Edit to match what you actually run. Empty list = no vendor filter.
+WATCHLIST = [
+    # Microsoft & cloud
+    "Microsoft", "Windows", "Azure", "Entra", "Exchange", "SharePoint", "SQL Server", ".NET", "Hyper-V",
+    # Web, OS & databases
+    "Apache HTTP Server", "httpd", "Tomcat", "nginx", "OpenSSL", "OpenSSH", "Linux kernel", "Red Hat",
+    "PostgreSQL", "Oracle Database",
+    # Network & edge
+    "Fortinet", "FortiOS", "FortiGate", "Cisco", "Palo Alto", "PAN-OS", "F5", "BIG-IP", "Citrix",
+    "NetScaler", "Ivanti", "SonicWall", "Check Point",
+    # Virtualization & backup
+    "VMware", "vCenter", "ESXi", "Veeam",
+    # Dev & collaboration
+    "Jenkins", "GitLab", "TeamCity", "Confluence", "Jira",
+    # Security & mail
+    "CrowdStrike", "Defender", "Proofpoint", "Barracuda",
+]
 
 RSS_FEEDS = [
     ("The Hacker News", "https://feeds.feedburner.com/TheHackersNews"),
@@ -23,19 +52,153 @@ RSS_FEEDS = [
     ("Healthcare & Medtech Cyber", "https://news.google.com/rss/search?q=(hospital+OR+healthcare+OR+medtech+OR+%22medical+device%22)+(cyberattack+OR+ransomware+OR+breach+OR+vulnerability)&hl=en-US&gl=US&ceid=US:en"),
 ]
 
-def fetch_url(url, timeout=15):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 ThreatBoardBot/1.0"})
+
+def fetch_url(url, timeout=15, headers=None):
+    h = {"User-Agent": "Mozilla/5.0 ThreatBoardBot/1.0"}
+    if headers:
+        h.update(headers)
+    req = urllib.request.Request(url, headers=h)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8", errors="replace")
 
-def get_cisa_kev(limit=15):
-    raw = fetch_url("https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json")
-    data = json.loads(raw)
-    vulns = sorted(data.get("vulnerabilities", []), key=lambda x: x.get("dateAdded", ""), reverse=True)
-    return vulns[:limit]
 
+def to_ddmmyyyy(value):
+    try:
+        return datetime.fromisoformat((value or "")[:10]).strftime("%d.%m.%Y")
+    except ValueError:
+        return value or "-"
+
+
+# ---- CISA KEV ---------------------------------------------------------------
+def get_cisa_kev():
+    """Full KEV catalog, newest first."""
+    data = json.loads(fetch_url(KEV_URL, timeout=30))
+    return sorted(data.get("vulnerabilities", []), key=lambda x: x.get("dateAdded", ""), reverse=True)
+
+
+def enforce_kev_facts(vulns, kev_by_id):
+    """Overwrite KEV-derived fields with catalog data instead of trusting the model.
+    A KEV listing means CISA has evidence of active exploitation, so exploited = Yes."""
+    for v in vulns:
+        entry = kev_by_id.get((v.get("cve") or "").strip().upper())
+        if entry:
+            v["kev"] = "Yes"
+            v["exploited"] = "Yes"
+            v["kev_due"] = to_ddmmyyyy(entry.get("dueDate", ""))
+            v["ransomware"] = "Yes" if entry.get("knownRansomwareCampaignUse") == "Known" else "No"
+        else:
+            v["kev"] = "No"
+            v["kev_due"] = "-"
+    return vulns
+
+
+# ---- NVD: critical CVEs not (yet) in KEV ------------------------------------
+def get_nvd_recent(days=WATCH_DAYS, max_pages=10):
+    end = datetime.now(timezone.utc)
+    start = end - timedelta(days=days)
+    fmt = "%Y-%m-%dT%H:%M:%S.000"
+    headers = {"apiKey": NVD_API_KEY} if NVD_API_KEY else {}
+    pause = 1 if NVD_API_KEY else 6.5  # public limit is 5 requests / 30 s without a key
+    out, start_index = [], 0
+    for _ in range(max_pages):
+        params = urllib.parse.urlencode({
+            "pubStartDate": start.strftime(fmt),
+            "pubEndDate": end.strftime(fmt),
+            "resultsPerPage": 2000,
+            "startIndex": start_index,
+        }, safe=":")
+        data = json.loads(fetch_url(f"{NVD_URL}?{params}", timeout=90, headers=headers))
+        batch = data.get("vulnerabilities", [])
+        out.extend(batch)
+        start_index += len(batch)
+        if not batch or start_index >= data.get("totalResults", 0):
+            break
+        time.sleep(pause)
+    return out
+
+
+def best_cvss(metrics):
+    """Highest base score across v4.0 / v3.1 / v3.0, primary or secondary (CNA, CISA-ADP)."""
+    best = None
+    for key, label in (("cvssMetricV40", "4.0"), ("cvssMetricV31", "3.1"), ("cvssMetricV30", "3.0")):
+        for m in metrics.get(key, []):
+            score = m.get("cvssData", {}).get("baseScore")
+            if isinstance(score, (int, float)) and (best is None or score > best[0]):
+                best = (float(score), label)
+    return best
+
+
+def matches_watchlist(text):
+    if not WATCHLIST:
+        return True
+    return any(re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", text, re.I) for term in WATCHLIST)
+
+
+def get_critical_candidates(kev_by_id):
+    try:
+        raw = get_nvd_recent()
+    except Exception as e:
+        print(f"NVD lookup failed, watchlist will be empty: {e}")
+        return []
+
+    candidates = []
+    for item in raw:
+        c = item.get("cve", {})
+        cve_id = (c.get("id") or "").upper()
+        if not cve_id or cve_id in kev_by_id or c.get("vulnStatus") == "Rejected":
+            continue
+        desc = next((d.get("value", "") for d in c.get("descriptions", []) if d.get("lang") == "en"), "")
+        best = best_cvss(c.get("metrics", {}))
+        if not best or best[0] < WATCH_MIN_CVSS or not matches_watchlist(desc):
+            continue
+        refs = c.get("references", [])
+        advisory = next((r.get("url", "") for r in refs if "Vendor Advisory" in r.get("tags", [])),
+                        refs[0].get("url", "") if refs else "")
+        candidates.append({
+            "cve": cve_id,
+            "cvss": best[0],
+            "cvss_version": best[1],
+            "published": c.get("published", ""),
+            "nvd_status": c.get("vulnStatus", ""),
+            "description": desc[:600],
+            "advisory_url": advisory,
+            "url": f"https://nvd.nist.gov/vuln/detail/{cve_id}",
+        })
+
+    candidates.sort(key=lambda x: (x["cvss"], x["published"]), reverse=True)
+    print(f"NVD: {len(raw)} CVEs published in last {WATCH_DAYS} days, "
+          f"{len(candidates)} critical watchlist matches not in KEV.")
+    return candidates[:WATCH_LIMIT]
+
+
+def build_watchlist(candidates, llm_rows):
+    """Facts (CVE, CVSS, dates, links) come from NVD; the model only adds readable text."""
+    by_cve = {(r.get("cve") or "").strip().upper(): r for r in (llm_rows or [])}
+    rows = []
+    for c in candidates:
+        r = by_cve.get(c["cve"], {})
+        rows.append({
+            "cve": c["cve"],
+            "title": r.get("title") or c["description"].split(". ")[0][:120],
+            "vendor": r.get("vendor", ""),
+            "product": r.get("product") or "-",
+            "platform": r.get("platform") or "Applications",
+            "cvss": c["cvss"],
+            "cvss_version": c["cvss_version"],
+            "published": to_ddmmyyyy(c["published"]),
+            "nvd_status": c["nvd_status"],
+            "patch": r.get("patch") or "Unknown",
+            "what_to_do": r.get("what_to_do") or "Check the vendor advisory and confirm whether the product is deployed.",
+            "url": c["url"],
+            "advisory_url": c["advisory_url"],
+        })
+    return rows
+
+
+# ---- RSS --------------------------------------------------------------------
 def strip_ns(tag):
     return tag.split("}", 1)[-1] if "}" in tag else tag
+
 
 def get_rss_items(per_feed=10):
     items = []
@@ -71,6 +234,8 @@ def get_rss_items(per_feed=10):
             print(f"Skipping {source}: {e}")
     return items
 
+
+# ---- Gemini -----------------------------------------------------------------
 def get_candidate_models():
     preferred = [
         "gemini-flash-latest",
@@ -99,10 +264,11 @@ def get_candidate_models():
         print(f"Model list lookup warning: {e}")
     return preferred
 
-def call_gemini(kev_items, news_items):
+
+def call_gemini(kev_items, news_items, watch_items):
     prompt = f"""
 You are a senior Threat Intelligence & Cloud Security analyst building a daily executive threat board for a team based in Austria / Europe.
-Analyze the latest CISA KEV entries and security news items below and output ONLY valid JSON matching this exact schema:
+Analyze the latest CISA KEV entries, the NVD critical candidates and the security news items below and output ONLY valid JSON matching this exact schema:
 
 {{
   "vulnerabilities": [
@@ -124,6 +290,17 @@ Analyze the latest CISA KEV entries and security news items below and output ONL
       "url": "https://..."
     }}
   ],
+  "watchlist": [
+    {{
+      "cve": "CVE-XXXX-XXXXX (copied exactly from NVD CRITICAL CANDIDATES)",
+      "title": "Short issue headline",
+      "vendor": "Vendor name",
+      "product": "Affected product & versions",
+      "platform": "Windows|Microsoft 365|Azure & Entra|Linux|Network & edge|Virtualization|Applications|Endpoints & mobile",
+      "patch": "Available|Partial|None|Unknown",
+      "what_to_do": "Concrete remediation or mitigation (max 18 words)"
+    }}
+  ],
   "stories": [
     {{
       "section": "critical|europe|healthcare",
@@ -143,7 +320,9 @@ Analyze the latest CISA KEV entries and security news items below and output ONL
 Strict Rules:
 - Output ALL titles and text in clear English (translate German headlines from Heise, Golem, Der Standard, Futurezone into English).
 - Include 14 to 18 prioritized vulnerabilities (all relevant CISA KEV entries + major enterprise/cloud CVEs).
+- Every CISA KEV entry is confirmed as actively exploited: set "exploited" to "Yes" and "kev" to "Yes" for them.
 - Assign P1 to actively exploited internet-facing, cloud/identity, RMM, or CVSS >= 9.0 KEV items.
+- Output exactly one "watchlist" entry for each item in NVD CRITICAL CANDIDATES, using the same CVE ID. Do not add CVEs that are not in that list, and do not put those CVEs into "vulnerabilities". Base product, patch and what_to_do on the description and the news items; use "Unknown" for patch if unsure.
 - Populate 8 to 10 cards in section "critical" (major global, cloud & identity, ransomware, and critical vulnerability developments).
 - Populate 8 to 10 cards in section "europe" (ONLY incidents, threats, CERT/BSI advisories, or NIS2/GDPR regulation affecting Austria, Germany, DACH, UK, or the EU—never US-only stories).
 - Populate 8 to 10 cards in section "healthcare" (ONLY attacks on hospitals, health insurers, pharma, clinics, or medical-device/medtech vulnerabilities—never schools or universities like Turnitin).
@@ -151,6 +330,9 @@ Strict Rules:
 
 CISA KEV DATA:
 {json.dumps(kev_items)}
+
+NVD CRITICAL CANDIDATES (CVSS >= {WATCH_MIN_CVSS}, not in KEV):
+{json.dumps(watch_items)}
 
 RECENT SECURITY NEWS:
 {json.dumps(news_items)}
@@ -190,15 +372,30 @@ RECENT SECURITY NEWS:
                 break
     raise RuntimeError(f"All Gemini models failed. Last error: {last_err}")
 
+
 def main():
-    kev = get_cisa_kev(15)
+    kev_all = get_cisa_kev()
+    kev_by_id = {(v.get("cveID") or "").upper(): v for v in kev_all}
+    kev_recent = kev_all[:15]
     news = get_rss_items(10)
-    print(f"Fetched {len(kev)} KEV entries and {len(news)} news items.")
-    board_data = call_gemini(kev, news)
+    watch = get_critical_candidates(kev_by_id)
+    print(f"Fetched {len(kev_recent)} KEV entries, {len(watch)} NVD critical candidates and {len(news)} news items.")
+
+    board_data = call_gemini(kev_recent, news, watch)
+
+    watch_ids = {c["cve"] for c in watch}
+    vulns = [v for v in board_data.get("vulnerabilities", [])
+             if (v.get("cve") or "").strip().upper() not in watch_ids]
+    board_data["vulnerabilities"] = enforce_kev_facts(vulns, kev_by_id)
+    board_data["watchlist"] = build_watchlist(watch, board_data.get("watchlist"))
+    board_data["watchlist_days"] = WATCH_DAYS
+    board_data["watchlist_min_cvss"] = WATCH_MIN_CVSS
     board_data["updated_at"] = datetime.now(timezone.utc).strftime("%d %b %Y, %H:%M UTC")
+
     with open("data.json", "w", encoding="utf-8") as f:
         json.dump(board_data, f, indent=2, ensure_ascii=False)
     print("Updated data.json successfully.")
+
 
 if __name__ == "__main__":
     main()
