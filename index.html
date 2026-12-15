@@ -92,6 +92,14 @@
       padding: 1px 5px; border-radius: 3px; margin-left: 4px; vertical-align: middle;
     }
     .yes-red { color: #dc2626; font-weight: 600; }
+    .overdue { color: #dc2626; font-weight: 600; }
+    .overdue-tag {
+      display: inline-block; background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5;
+      font-size: 9px; font-weight: 700; padding: 0 4px; border-radius: 3px; margin-left: 4px;
+    }
+    .cvss-ver { font-size: 10px; color: var(--muted); margin-left: 3px; }
+    .status-tag { font-size: 11px; color: var(--muted); }
+    td.empty { color: var(--muted); text-align: center; padding: 18px; }
     a.src-link { color: #334155; text-decoration: underline; font-size: 12px; }
 
     .section-kicker {
@@ -169,6 +177,26 @@
     </table>
   </div>
 
+  <h2>Critical, not yet in KEV</h2>
+  <p class="sub" id="watchSub">Newly published critical CVEs from NVD for watched vendors. No confirmed exploitation yet; they move to the table above once CISA adds them to KEV.</p>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Issue</th>
+          <th>Product</th>
+          <th>CVSS</th>
+          <th>Published</th>
+          <th>NVD status</th>
+          <th>Patch</th>
+          <th>What to do</th>
+          <th>Source</th>
+        </tr>
+      </thead>
+      <tbody id="watchBody"></tbody>
+    </table>
+  </div>
+
   <h2>Security bulletin</h2>
   <p class="sub">Actionable summaries written for this board, each with why it matters and what to do.</p>
   <div class="tabs" id="storyTabs"></div>
@@ -199,11 +227,31 @@
   const PLATFORMS = ["All", "Windows", "Microsoft 365", "Azure & Entra", "Linux", "Network & edge", "Virtualization", "Applications", "Endpoints & mobile"];
   const CATEGORIES = ["All", "Cloud & identity", "Vulnerabilities", "Windows", "Linux", "Healthcare & medtech", "Breaches & ransomware", "Threat actors & malware", "Europe & Austria"];
 
+  // Feed text comes from RSS and an LLM, so escape it before it goes into innerHTML.
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const safeUrl = (u) => /^https?:\/\//i.test(u || "") ? esc(u) : "#";
+
+  function isOverdue(due) {
+    const m = /^(\d{2})\.(\d{2})\.(\d{4})$/.exec(due || "");
+    if (!m) return false;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return new Date(+m[3], +m[2] - 1, +m[1]) < today;
+  }
+
   async function init() {
     try {
       const res = await fetch("data.json?t=" + Date.now());
       BOARD = await res.json();
-      document.getElementById("lastUpdated").textContent = `Last automated refresh: ${BOARD.updated_at} • CISA KEV + Global, DACH & Healthcare Feeds`;
+      BOARD.vulnerabilities = BOARD.vulnerabilities || [];
+      BOARD.watchlist = BOARD.watchlist || [];
+      BOARD.stories = BOARD.stories || [];
+      document.getElementById("lastUpdated").textContent = `Last automated refresh: ${BOARD.updated_at} • CISA KEV + NVD + Global, DACH & Healthcare Feeds`;
+      if (BOARD.watchlist_days) {
+        document.getElementById("watchSub").textContent =
+          `CVEs published in the last ${BOARD.watchlist_days} days with CVSS ≥ ${BOARD.watchlist_min_cvss} for watched vendors (source: NVD). ` +
+          `No confirmed exploitation yet; they move to the table above once CISA adds them to KEV.`;
+      }
       renderAll();
     } catch (e) {
       document.getElementById("lastUpdated").textContent = "Waiting for initial data.json run in GitHub Actions...";
@@ -255,25 +303,61 @@
 
   function renderVulns() {
     const pOrder = { P1: 1, P2: 2, P3: 3, P4: 4 };
+    const exploitedRank = (v) => v.exploited === "Yes" ? 0 : 1;
     const rows = BOARD.vulnerabilities
       .filter(v => activePlatform === "All" || v.platform === activePlatform)
-      .sort((a, b) => (pOrder[a.priority] - pOrder[b.priority]) || ((b.cvss || 0) - (a.cvss || 0)));
+      .sort((a, b) =>
+        ((pOrder[a.priority] || 9) - (pOrder[b.priority] || 9)) ||
+        (exploitedRank(a) - exploitedRank(b)) ||
+        ((b.cvss || 0) - (a.cvss || 0)));
 
-    document.getElementById("vulnBody").innerHTML = rows.map(v => `
+    document.getElementById("vulnBody").innerHTML = rows.map(v => {
+      const overdue = v.kev === "Yes" && isOverdue(v.kev_due);
+      return `
       <tr>
-        <td><span class="p-badge p-${v.priority}">${v.priority}</span></td>
+        <td><span class="p-badge p-${esc(v.priority)}">${esc(v.priority)}</span></td>
         <td>
-          <span class="vuln-title">${v.title}${v.zero_day ? '<span class="zero-day">0-DAY</span>' : ''}</span>
-          <span class="vuln-meta">${v.cve || "No CVE"} • ${v.vendor || ""}</span>
+          <span class="vuln-title">${esc(v.title)}${v.zero_day ? '<span class="zero-day">0-DAY</span>' : ''}</span>
+          <span class="vuln-meta">${esc(v.cve || "No CVE")} • ${esc(v.vendor)}</span>
         </td>
-        <td>${v.product || "-"}</td>
-        <td><strong>${v.cvss ?? "-"}</strong></td>
-        <td class="${v.exploited === 'Yes' ? 'yes-red' : ''}">${v.exploited || "No"}</td>
-        <td class="${v.kev === 'Yes' ? 'yes-red' : ''}">${v.kev || "No"}</td>
-        <td>${v.kev_due || "-"}</td>
-        <td>${v.patch || "Unknown"}</td>
-        <td>${v.what_to_do || "-"}</td>
-        <td><a class="src-link" href="${v.url}" target="_blank" rel="noopener">${v.source}</a></td>
+        <td>${esc(v.product || "-")}</td>
+        <td><strong>${esc(v.cvss ?? "-")}</strong></td>
+        <td class="${v.exploited === 'Yes' ? 'yes-red' : ''}">${esc(v.exploited || "No")}</td>
+        <td class="${v.kev === 'Yes' ? 'yes-red' : ''}">${esc(v.kev || "No")}</td>
+        <td class="${overdue ? 'overdue' : ''}">${esc(v.kev_due || "-")}${overdue ? '<span class="overdue-tag">OVERDUE</span>' : ''}</td>
+        <td>${esc(v.patch || "Unknown")}</td>
+        <td>${esc(v.what_to_do || "-")}</td>
+        <td><a class="src-link" href="${safeUrl(v.url)}" target="_blank" rel="noopener">${esc(v.source)}</a></td>
+      </tr>`;
+    }).join("");
+  }
+
+  function renderWatchlist() {
+    const rows = BOARD.watchlist
+      .filter(v => activePlatform === "All" || v.platform === activePlatform)
+      .sort((a, b) => (b.cvss || 0) - (a.cvss || 0));
+
+    const body = document.getElementById("watchBody");
+    if (!rows.length) {
+      body.innerHTML = `<tr><td colspan="8" class="empty">No critical CVEs outside KEV for this filter.</td></tr>`;
+      return;
+    }
+    body.innerHTML = rows.map(v => `
+      <tr>
+        <td>
+          <span class="vuln-title">${esc(v.title)}</span>
+          <span class="vuln-meta">${esc(v.cve)} • ${esc(v.vendor)}</span>
+        </td>
+        <td>${esc(v.product || "-")}</td>
+        <td><strong>${esc(v.cvss ?? "-")}</strong><span class="cvss-ver">v${esc(v.cvss_version)}</span></td>
+        <td>${esc(v.published || "-")}</td>
+        <td><span class="status-tag">${esc(v.nvd_status || "-")}</span></td>
+        <td>${esc(v.patch || "Unknown")}</td>
+        <td>${esc(v.what_to_do || "-")}</td>
+        <td>
+          <a class="src-link" href="${safeUrl(v.url)}" target="_blank" rel="noopener">NVD</a>
+          ${v.advisory_url ? ` · <a class="src-link" href="${safeUrl(v.advisory_url)}" target="_blank" rel="noopener">Advisory</a>` : ""}
+        </td>
       </tr>
     `).join("");
   }
@@ -283,16 +367,16 @@
       <article class="card">
         <div>
           <div class="card-top">
-            <span class="sev sev-${s.severity}">${s.severity}</span>
-            <span class="cat-tag">${s.category}</span>
-            <span class="card-date">${s.date}</span>
+            <span class="sev sev-${esc(s.severity)}">${esc(s.severity)}</span>
+            <span class="cat-tag">${esc(s.category)}</span>
+            <span class="card-date">${esc(s.date)}</span>
           </div>
-          <h3>${s.title}</h3>
-          <p>${s.summary}</p>
-          <div class="callout"><strong>Why it matters:</strong> ${s.why_it_matters}</div>
-          <div class="callout"><strong>What to do:</strong> ${s.what_to_do}</div>
+          <h3>${esc(s.title)}</h3>
+          <p>${esc(s.summary)}</p>
+          <div class="callout"><strong>Why it matters:</strong> ${esc(s.why_it_matters)}</div>
+          <div class="callout"><strong>What to do:</strong> ${esc(s.what_to_do)}</div>
         </div>
-        <div class="card-foot">Source: <a class="src-link" href="${s.url}" target="_blank" rel="noopener">${s.source}</a></div>
+        <div class="card-foot">Source: <a class="src-link" href="${safeUrl(s.url)}" target="_blank" rel="noopener">${esc(s.source)}</a></div>
       </article>`;
   }
 
@@ -321,6 +405,7 @@
     renderChart();
     renderTabs();
     renderVulns();
+    renderWatchlist();
     renderStories();
   }
 
