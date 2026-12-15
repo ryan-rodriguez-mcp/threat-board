@@ -17,14 +17,14 @@ NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
 # ---- "Critical, not yet in KEV" tier ----------------------------------------
 WATCH_DAYS = 10        # look back this many days of newly published CVEs
 WATCH_MIN_CVSS = 9.0   # highest CVSS (v4.0 / v3.1 / v3.0, NVD or CNA/ADP score) must reach this
-WATCH_LIMIT = 12       # max rows in the table
+WATCH_LIMIT = 25       # max rows in the table
 # Only CVEs whose description mentions one of these terms are shown.
 # Edit to match what you actually run. Empty list = no vendor filter.
 WATCHLIST = [
     # Microsoft & cloud
-    "Microsoft", "Windows", "Azure", "Entra", "Exchange", "SharePoint", "SQL Server", ".NET", "Hyper-V",
+    "Microsoft", "Azure", "Entra ID", "Exchange Server", "SharePoint", "SQL Server", ".NET Framework", "ASP.NET", "Hyper-V",
     # Web, OS & databases
-    "Apache HTTP Server", "httpd", "Tomcat", "nginx", "OpenSSL", "OpenSSH", "Linux kernel", "Red Hat",
+    "Apache HTTP Server", "Tomcat", "nginx", "OpenSSL", "OpenSSH", "Linux kernel", "Red Hat",
     "PostgreSQL", "Oracle Database",
     # Network & edge
     "Fortinet", "FortiOS", "FortiGate", "Cisco", "Palo Alto", "PAN-OS", "F5", "BIG-IP", "Citrix",
@@ -34,7 +34,7 @@ WATCHLIST = [
     # Dev & collaboration
     "Jenkins", "GitLab", "TeamCity", "Confluence", "Jira",
     # Security & mail
-    "CrowdStrike", "Defender", "Proofpoint", "Barracuda",
+    "CrowdStrike", "Microsoft Defender", "Proofpoint", "Barracuda",
 ]
 
 RSS_FEEDS = [
@@ -145,7 +145,8 @@ def get_critical_candidates(kev_by_id):
     for item in raw:
         c = item.get("cve", {})
         cve_id = (c.get("id") or "").upper()
-        if not cve_id or cve_id in kev_by_id or c.get("vulnStatus") == "Rejected":
+        # "Deferred" = NVD will not analyze it (mostly consumer IoT); skip as noise
+        if not cve_id or cve_id in kev_by_id or c.get("vulnStatus") in ("Rejected", "Deferred"):
             continue
         desc = next((d.get("value", "") for d in c.get("descriptions", []) if d.get("lang") == "en"), "")
         best = best_cvss(c.get("metrics", {}))
@@ -239,9 +240,9 @@ def get_rss_items(per_feed=10):
 def get_candidate_models():
     preferred = [
         "gemini-flash-latest",
-        "gemini-2.5-flash-lite",
         "gemini-3-flash-preview",
-        "gemini-2.0-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-flash-lite-latest",
     ]
     blocked_keywords = ("tts", "image", "embedding", "aqa", "robotics", "computer-use", "deep-research")
     try:
@@ -354,7 +355,7 @@ RECENT SECURITY NEWS:
                     headers={"Content-Type": "application/json"},
                     method="POST"
                 )
-                with urllib.request.urlopen(req, timeout=90) as resp:
+                with urllib.request.urlopen(req, timeout=240) as resp:
                     result = json.loads(resp.read().decode("utf-8"))
                     text = result["candidates"][0]["content"]["parts"][0]["text"]
                     return json.loads(text)
