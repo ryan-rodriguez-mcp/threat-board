@@ -2,15 +2,20 @@ name: Update Threat Board
 
 on:
   schedule:
-    - cron: "0 */6 * * *"
+    - cron: "17 */6 * * *"   # every 6 hours at :17 (UTC); :00 runs are often delayed or skipped
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: threat-board
+  cancel-in-progress: false   # a manual and a scheduled run never push over each other
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -19,11 +24,17 @@ jobs:
       - name: Fetch feeds and update threat board JSON
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}   # optional; empty if the secret doesn't exist
         run: python update_board.py
       - name: Commit updated data.json
         run: |
           git config user.name "ThreatBoard Bot"
-          git config user.email "bot@://github.com"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data.json
-          git diff --quiet && git diff --staged --quiet || git commit -m "Auto-update threat board data"
+          if git diff --staged --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git commit -m "Auto-update threat board data"
+          git pull --rebase
           git push
