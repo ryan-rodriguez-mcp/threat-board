@@ -100,6 +100,9 @@
     .cvss-ver { font-size: 10px; color: var(--muted); margin-left: 3px; }
     .status-tag { font-size: 11px; color: var(--muted); }
     td.empty { color: var(--muted); text-align: center; padding: 18px; }
+    .banner { border-radius: 8px; padding: 10px 14px; margin: -8px 0 20px; font-size: 12.5px; font-weight: 600; }
+    .banner-red { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
+    .banner-amber { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
     a.src-link { color: #334155; text-decoration: underline; font-size: 12px; }
 
     .section-kicker {
@@ -141,6 +144,7 @@
     </div>
     <button class="tab" onclick="resetFilters()">Show all stories</button>
   </header>
+  <div id="staleBanner" class="banner hidden"></div>
 
   <h2>Open issues by platform</h2>
   <p class="sub">Click a bar or platform pill below to filter tracked vulnerabilities.</p>
@@ -239,6 +243,54 @@
     return new Date(+m[3], +m[2] - 1, +m[1]) < today;
   }
 
+  const STALE_HOURS = 13;  // two missed 6-hour runs
+
+  const hoursSince = (iso) => (Date.now() - new Date(iso).getTime()) / 3.6e6;
+
+  function fmtLocal(iso) {
+    return new Date(iso).toLocaleString("de-AT", {
+      day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit"
+    });
+  }
+
+  function fmtAgo(iso) {
+    const mins = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
+    if (mins < 60) return `${mins} min ago`;
+    if (mins < 48 * 60) return `${Math.round(mins / 60)} h ago`;
+    return `${Math.round(mins / 1440)} days ago`;
+  }
+
+  function renderFreshness() {
+    const sub = document.getElementById("lastUpdated");
+    const banner = document.getElementById("staleBanner");
+    const feeds = "CISA KEV + NVD + Global, DACH & Healthcare Feeds";
+
+    if (!BOARD.updated_at_iso) {  // data.json from an older script version
+      sub.textContent = `Last refresh: ${BOARD.updated_at} • ${feeds}`;
+      return;
+    }
+
+    const trigger = BOARD.trigger === "scheduled" ? "scheduled" : BOARD.trigger === "manual" ? "manual" : BOARD.trigger || "unknown";
+    let text = `Last refresh: ${fmtLocal(BOARD.updated_at_iso)} (${trigger}, ${fmtAgo(BOARD.updated_at_iso)})`;
+    if (trigger !== "scheduled") {
+      text += BOARD.last_scheduled_at
+        ? ` • Last scheduled refresh: ${fmtLocal(BOARD.last_scheduled_at)} (${fmtAgo(BOARD.last_scheduled_at)})`
+        : " • No scheduled refresh recorded yet";
+    }
+    sub.textContent = `${text} • ${feeds}`;
+
+    let msg = "", cls = "";
+    if (hoursSince(BOARD.updated_at_iso) > STALE_HOURS) {
+      msg = `Board data is ${fmtAgo(BOARD.updated_at_iso).replace(" ago", "")} old. Recent refreshes have failed or not run; check the Actions tab.`;
+      cls = "banner-red";
+    } else if (BOARD.last_scheduled_at && hoursSince(BOARD.last_scheduled_at) > STALE_HOURS) {
+      msg = `No scheduled refresh for ${fmtAgo(BOARD.last_scheduled_at).replace(" ago", "")}. The schedule may be disabled or failing; data is only current because of a manual run.`;
+      cls = "banner-amber";
+    }
+    banner.textContent = msg;
+    banner.className = `banner ${cls}${msg ? "" : " hidden"}`;
+  }
+
   async function init() {
     try {
       const res = await fetch("data.json?t=" + Date.now());
@@ -246,7 +298,8 @@
       BOARD.vulnerabilities = BOARD.vulnerabilities || [];
       BOARD.watchlist = BOARD.watchlist || [];
       BOARD.stories = BOARD.stories || [];
-      document.getElementById("lastUpdated").textContent = `Last automated refresh: ${BOARD.updated_at} • CISA KEV + NVD + Global, DACH & Healthcare Feeds`;
+      renderFreshness();
+      setInterval(renderFreshness, 60000);  // keep "x h ago" and the banner current on an open tab
       if (BOARD.watchlist_days) {
         document.getElementById("watchSub").textContent =
           `CVEs published in the last ${BOARD.watchlist_days} days with CVSS ≥ ${BOARD.watchlist_min_cvss} for watched vendors (source: NVD). ` +
